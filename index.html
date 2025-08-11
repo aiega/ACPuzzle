@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>VentPath Mini — Guide the Cold Air</title>
+<style>
+  :root{
+    --bg:#0e1525; --panel:#111a2b; --muted:#6a7aa6; --accent:#59c6ff; --accent2:#b9f3ff; --good:#6df3b5; --warn:#ffd166; --bad:#ff6b6b;
+  }
+  *{box-sizing:border-box;font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+  body{margin:0;background:linear-gradient(180deg,#0b1220,#0e1525);}
+  header{display:flex;gap:.75rem;align-items:center;justify-content:space-between;padding:12px 14px;background:rgba(0,0,0,.2);backdrop-filter:blur(4px);position:sticky;top:0}
+  header .left, header .right{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+  h1{font-size:16px;color:#dce6ff;margin:0;font-weight:700;letter-spacing:.2px}
+  .pill{background:var(--panel);color:#d7e1ff;border:1px solid #1b2540;border-radius:10px;padding:8px 10px;display:inline-flex;gap:.5rem;align-items:center}
+  button,.btn{cursor:pointer;border:1px solid #1b2540;border-radius:10px;background:#12203a;color:#dce6ff;padding:8px 10px}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  select{background:#0f1b32;color:#dce6ff;border:1px solid #1b2540;border-radius:10px;padding:8px 10px}
+  main{display:grid;grid-template-columns:1fr 340px;gap:12px;max-width:1100px;margin:14px auto;padding:0 14px}
+  #wrap{background:var(--panel);border:1px solid #1b2540;border-radius:12px;padding:10px;display:flex;align-items:center;justify-content:center;min-height:520px}
+  canvas{width:100%;height:100%;image-rendering:pixelated}
+  aside{background:var(--panel);border:1px solid #1b2540;border-radius:12px;padding:12px;color:#cfe1ff}
+  .row{display:flex;align-items:center;justify-content:space-between;margin:8px 0}
+  .stat{color:var(--muted);font-size:13px}
+  .stars{display:flex;gap:4px}
+  .star{width:18px;height:18px;display:inline-block;clip-path:polygon(50% 0%, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%);background:#1e2d4e}
+  .star.on{background:linear-gradient(#ffe780,#ffc84e)}
+  .badge{font-size:12px;color:#9fb4ff}
+  .hl{color:var(--accent)}
+  .help{font-size:13px;line-height:1.35;color:#b6c7ff}
+  footer{max-width:1100px;margin:0 auto 22px;padding:0 14px;color:#8ea2d9;font-size:12px}
+  @media (max-width: 900px){
+    main{grid-template-columns:1fr;gap:10px}
+    #wrap{min-height:380px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="left">
+    <h1>VentPath Mini</h1>
+    <span class="pill"><span class="badge">Goal:</span> Rotate vents to route <span class="hl">cold air</span> from Source to all Targets.</span>
+  </div>
+  <div class="right">
+    <select id="levelSelect" title="Pick a level"></select>
+    <button id="restartBtn" title="Restart (R)">Restart</button>
+    <button id="nextBtn" title="Next level">Next ▶</button>
+  </div>
+</header>
+
+<main>
+  <div id="wrap">
+    <canvas id="game" width="720" height="720" aria-label="VentPath game board"></canvas>
+  </div>
+  <aside>
+    <div class="row"><div class="stat">Level</div><div id="levelName" class="stat">—</div></div>
+    <div class="row"><div class="stat">Moves</div><div id="moves" class="stat">0 / —</div></div>
+    <div class="row"><div class="stat">Targets fed</div><div id="fed" class="stat">0 / —</div></div>
+    <div class="row"><div class="stat">Best</div><div id="best" class="stars"></div></div>
+    <div class="row"><div class="stat">This run</div><div id="runStars" class="stars"></div></div>
+    <hr style="border-color:#1b2540;border-style:solid none none;margin:10px 0">
+    <p class="help"><strong>How to play</strong><br>
+      Tap/click a vent to rotate it 90°. Connect the blue <em>Source</em> to all blue <em>Targets</em> with continuous vents. Keep targets fed for 1 second to win. Beat the move goal for more stars.
+    </p>
+    <p class="help"><strong>Controls</strong><br>
+      Click/tap = rotate • Keyboard: <code>R</code> to restart, <code>←↑→↓</code> to move cursor, <code>Space</code>/<code>Enter</code> to rotate.
+    </p>
+  </aside>
+</main>
+
+<footer>Progress is saved in your browser (localStorage). Built for GitHub Pages: no external assets or modules.</footer>
+
+<script>
+/* ========= VentPath Mini (no libs, GitHub Pages-friendly) ========= */
+
+// --- Tile constants ---
+const T_EMPTY=0, T_WALL=1, T_SOURCE=2, T_TARGET=3, T_VENT=4, T_LEAK=5;
+const P_STRAIGHT=0, P_ELBOW=1, P_TEE=2, P_CROSS=3;
+
+// Direction indices: 0=Up,1=Right,2=Down,3=Left
+const DIRS=[[0,-1],[1,0],[0,1],[-1,0]];
+// piece connectivity by rotation (bitmask U,R,D,L as 1/0)
+const MASKS={
+  [P_STRAIGHT]: [0b0101,0b1010,0b0101,0b1010],     // vertical / horizontal
+  [P_ELBOW]:    [0b0110,0b0011,0b1001,0b1100],     // UR,RD,DL,LU
+  [P_TEE]:      [0b1110,0b1011,0b0111,0b1101],     // no L / no U / no R / no D
+  [P_CROSS]:    [0b1111,0b1111,0b1111,0b1111]
+};
+
+// --- Levels (compact ASCII) ---
+// Legend: ' ' empty, '#' wall, 'S' source, 'T' target,
+// '-' straight, 'L' elbow, 'Y' tee, '+' cross, 'o' leaky vent (straight)
+const LEVELS=[
+  {name:"Tutorial", moves:8, grid:[
+    "   ####   ",
+    "   #T#   ",
+    "   # #   ",
+    "S--+L#   ",
+    "   # #   ",
+    "   #T#   ",
+    "   ####   "
+  ]},
+  {name:"Elbows", moves:9, grid:[
+    "  ####### ",
+    "  #T   T# ",
+    "  # ### # ",
+    "S-+ L  +# ",
+    "  # ### # ",
+    "  #     # ",
+    "  ####### "
+  ]},
+  {name:"Crosswinds", moves:10, grid:[
+    "  #######  ",
+    "  #  T  #  ",
+    "  # ### #  ",
+    "S-+ +++-T# ",
+    "  # ### #  ",
+    "  #     #  ",
+    "  #######  "
+  ]},
+  {name:"T-Junctions", moves:11, grid:[
+    "  #######   ",
+    "  # T T #   ",
+    "  # ### #   ",
+    "S-+ Y + +#  ",
+    "  # ### #   ",
+    "  #     #   ",
+    "  #######   "
+  ]},
+  {name:"Loop", moves:9, grid:[
+    " ######### ",
+    " #T     T# ",
+    " # ##### # ",
+    " # #   # # ",
+    "S-+-+++L # ",
+    " # #   # # ",
+    " # ##### # ",
+    " #       # ",
+    " ######### "
+  ]},
+  {name:"Tight Turn", moves:7, grid:[
+    "   #####   ",
+    "   # T#    ",
+    "S--L  #    ",
+    "   #  #    ",
+    "   #T #    ",
+    "   #####   "
+  ]},
+  {name:"Gridlock", moves:12, grid:[
+    " ######### ",
+    " #T# # #T# ",
+    " # # # # # ",
+    "S-+-+L+-+# ",
+    " # # # # # ",
+    " #T# # #T# ",
+    " ######### "
+  ]},
+  {name:"Plus It Up", moves:10, grid:[
+    "  #######  ",
+    "  #  T  #  ",
+    "  # ### #  ",
+    "S-+ +-+-T# ",
+    "  # ### #  ",
+    "  #  T  #  ",
+    "  #######  "
+  ]},
+  {name:"Three Rooms", moves:10, grid:[
+    "   #####   ",
+    "   # T#    ",
+    "S--+  #    ",
+    "   #  #    ",
+    "   #T #    ",
+    "   # T#    ",
+    "   #####   "
+  ]},
+  {name:"The Cross", moves:9, grid:[
+    "   #####   ",
+    "   # T#    ",
+    "S--+-+-T   ",
+    "   # Y#    ",
+    "   #T #    ",
+    "   #####   "
+  ]},
+  {name:"Snake", moves:11, grid:[
+    " ######### ",
+    " #T     T# ",
+    " # ### ### ",
+    "S-+   +  # ",
+    " ### ### # ",
+    " #     T # ",
+    " ######### "
+  ]},
+  {name:"Final Breeze", moves:13, grid:[
+    " ########### ",
+    " #T   #   T# ",
+    " # ### ### # ",
+    "S-+ Y + + +# ",
+    " # ### ### # ",
+    " #T   #   T# ",
+    " ########### "
+  ]}
+];
+
+// --- Parse ASCII level to objects ---
+function parseLevel(def){
+  const rows = def.grid.map(r=>r.replace(/\s+$/,''));
+  const h = rows.length, w = Math.max(...rows.map(r=>r.length));
+  const cells = [];
+  let targets=0, source=null;
+  for(let y=0;y<h;y++){
+    const row=[];
+    for(let x=0;x<w;x++){
+      const ch = rows[y][x] ?? ' ';
+      if(ch===' ') row.push({t:T_EMPTY});
+      else if(ch==='#') row.push({t:T_WALL});
+      else if(ch==='S'){ row.push({t:T_SOURCE}); source={x,y}; }
+      else if(ch==='T'){ row.push({t:T_TARGET, fed:false}); targets++; }
+      else if(ch==='-'){ row.push({t:T_VENT, p:P_STRAIGHT, r:1}); }
+      else if(ch==='L'){ row.push({t:T_VENT, p:P_ELBOW, r:0}); }
+      else if(ch==='Y'){ row.push({t:T_VENT, p:P_TEE, r:0}); }
+      else if(ch==='+'){ row.push({t:T_VENT, p:P_CROSS, r:0}); }
+      else if(ch==='o'){ row.push({t:T_LEAK, p:P_STRAIGHT, r:1}); }
+      else row.push({t:T_EMPTY});
+    }
+    // pad to width
+    while(row.length<w) row.push({t:T_EMPTY});
+    cells.push(row);
+  }
+  return {w,h,cells, source, targets, movesGoal:def.moves, name:def.name};
+}
+
+// --- Game state ---
+let levelIndex=0, level=null, moves=0, cursor={x:0,y:0};
+let feedTimer=0; // seconds targets have been continuously fed
+let dtAccum=0;
+
+// --- Storage helpers ---
+const KEY_BEST="ventpath_best_v1";
+function loadBest(){
+  try{ return JSON.parse(localStorage.getItem(KEY_BEST)||"{}"); }catch{ return {}; }
+}
+function saveBest(obj){
+  try{ localStorage.setItem(KEY_BEST, JSON.stringify(obj)); }catch{}
+}
+const bestStars = loadBest();
+
+// --- UI refs ---
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+const levelNameEl = document.getElementById('levelName');
+const movesEl = document.getElementById('moves');
+const fedEl = document.getElementById('fed');
+const bestEl = document.getElementById('best');
+const runStarsEl = document.getElementById('runStars');
+const restartBtn = document.getElementById('restartBtn');
+const nextBtn = document.getElementById('nextBtn');
+const levelSelect = document.getElementById('levelSelect');
+
+// --- Populate level select ---
+LEVELS.forEach((l,i)=>{
+  const opt=document.createElement('option');
+  opt.value=i; opt.textContent = `${(i+1).toString().padStart(2,'0')} • ${l.name}`;
+  levelSelect.appendChild(opt);
+});
+levelSelect.addEventListener('change', e=>{ loadLevel(+e.target.value); });
+
+// --- Load level ---
+function loadLevel(i){
+  levelIndex = i;
+  level = parseLevel(LEVELS[levelIndex]);
+  moves = 0; feedTimer=0; dtAccum=0;
+  levelNameEl.textContent = `#${(i+1)} — ${level.name}`;
+  updateStats(0,0);
+  nextBtn.disabled = false;
+  renderBestStars();
+  fitCanvas();
+}
+function restart(){ loadLevel(levelIndex); }
+restartBtn.onclick=restart;
+nextBtn.onclick=()=>{ if(levelIndex<LEVELS.length-1) loadLevel(levelIndex+1); };
+window.addEventListener('resize', fitCanvas);
+function fitCanvas(){
+  // keep canvas square, fit wrapper
+  const wrap = document.getElementById('wrap');
+  const s = Math.min(wrap.clientWidth-20, wrap.clientHeight-20);
+  cvs.style.width = cvs.style.height = s+'px';
+}
+
+// --- Input ---
+cvs.addEventListener('click', handleClick);
+let lastTap=0;
+cvs.addEventListener('touchend', (e)=>{
+  e.preventDefault();
+  const now=performance.now();
+  if(now-lastTap<350){ restart(); } // quick double-tap to restart
+  lastTap=now;
+  handleClick(e.changedTouches[0]);
+}, {passive:false});
+
+document.addEventListener('keydown',(e)=>{
+  if(e.key==='r' || e.key==='R'){ restart(); return; }
+  const {w,h}=level;
+  if(e.key==='ArrowLeft') cursor.x=(cursor.x-1+w)%w;
+  if(e.key==='ArrowRight') cursor.x=(cursor.x+1)%w;
+  if(e.key==='ArrowUp') cursor.y=(cursor.y-1+h)%h;
+  if(e.key==='ArrowDown') cursor.y=(cursor.y+1)%h;
+  if(e.key===' ' || e.key==='Enter') rotateAt(cursor.x,cursor.y);
+});
+
+function handleClick(ev){
+  const rect = cvs.getBoundingClientRect();
+  const s = Math.min(rect.width, rect.height);
+  const cellSize = Math.min(rect.width, rect.height) / Math.max(level.w, level.h);
+  const x = Math.floor((ev.clientX-rect.left)/cellSize);
+  const y = Math.floor((ev.clientY-rect.top)/cellSize);
+  cursor.x=x; cursor.y=y;
+  rotateAt(x,y);
+}
+
+function rotateAt(x,y){
+  const cell = level.cells[y]?.[x];
+  if(!cell) return;
+  if(cell.t===T_VENT || cell.t===T_LEAK){
+    cell.r = ((cell.r||0)+1)&3;
+    moves++; feedTimer=0; // break continuous feed
+  }
+}
+
+// --- Flow simulation ---
+function connectionMaskAt(x,y){
+  const cell=level.cells[y][x];
+  if(!cell) return 0;
+  if(cell.t===T_VENT || cell.t===T_LEAK){
+    return MASKS[cell.p][cell.r];
+  }
+  if(cell.t===T_SOURCE) return 0b1111; // source connects all around
+  if(cell.t===T_TARGET) return 0b1111; // targets accept from any side
+  return 0;
+}
+function stepFlow(dt){
+  const {w,h}=level;
+  // BFS from source through connected vents
+  const fedTargets = new Set();
+  const flow = Array.from({length:h},()=>Array(w).fill(0));
+  if(!level.source){ return {fed:0,flow}; }
+  const q=[level.source];
+  const seen=new Set([level.source.x+","+level.source.y]);
+  while(q.length){
+    const {x,y}=q.shift();
+    const hereMask=connectionMaskAt(x,y);
+    for(let d=0;d<4;d++){
+      if(!(hereMask & (1<<d))) continue;
+      const nx=x+DIRS[d][0], ny=y+DIRS[d][1];
+      if(nx<0||ny<0||nx>=w||ny>=h) continue;
+      const nMask = connectionMaskAt(nx,ny);
+      const opposite = (d+2)&3;
+      if(!(nMask & (1<<opposite))) continue; // not mutually connected
+      const ncell=level.cells[ny][nx];
+      if(ncell.t===T_WALL || ncell.t===T_EMPTY) continue;
+      flow[ny][nx] = 1; // mark air present
+      if(ncell.t===T_TARGET) fedTargets.add(nx+","+ny);
+      const key=nx+","+ny;
+      if(!seen.has(key)){ seen.add(key); q.push({x:nx,y:ny}); }
+    }
+  }
+  const fedCount=fedTargets.size;
+  if(fedCount===countTargets()){
+    feedTimer += dt;
+  }else{
+    feedTimer = 0;
+  }
+  return {fed:fedCount, flow};
+}
+function countTargets(){
+  let n=0;
+  for(let y=0;y<level.h;y++) for(let x=0;x<level.w;x++){
+    if(level.cells[y][x].t===T_TARGET) n++;
+  }
+  return n;
+}
+
+// --- Stars ---
+function currentStars(){
+  // 3 stars if moves <= goal, 2 if <= goal+2, else 1 on win
+  const g=level.movesGoal;
+  if(feedTimer<1) return 0; // not yet won
+  if(moves<=g) return 3;
+  if(moves<=g+2) return 2;
+  return 1;
+}
+function renderBestStars(){
+  bestEl.innerHTML='';
+  const got = bestStars[levelIndex]||0;
+  for(let i=0;i<3;i++){
+    const s=document.createElement('span');
+    s.className='star'+(i<got?' on':'');
+    bestEl.appendChild(s);
+  }
+}
+function renderRunStars(tempStars){
+  runStarsEl.innerHTML='';
+  for(let i=0;i<3;i++){
+    const s=document.createElement('span');
+    s.className='star'+(i<tempStars?' on':'');
+    runStarsEl.appendChild(s);
+  }
+}
+
+// --- Rendering ---
+function draw(){
+  const {w,h}=level;
+  const size = Math.min(cvs.width, cvs.height);
+  const cell = Math.floor(size / Math.max(w,h));
+  ctx.clearRect(0,0,cvs.width,cvs.height);
+  ctx.save();
+  ctx.translate(Math.floor((size-cell*w)/2), Math.floor((size-cell*h)/2));
+
+  // background grid
+  for(let y=0;y<h;y++){
+    for(let x=0;x<w;x++){
+      const c=level.cells[y][x];
+      // tile base
+      ctx.fillStyle = (c.t===T_WALL)? "#0a0f1c" : "#091427";
+      ctx.fillRect(x*cell,y*cell,cell-1,cell-1);
+      // content
+      if(c.t===T_SOURCE) drawSource(x,y,cell);
+      else if(c.t===T_TARGET) drawTarget(x,y,cell);
+      else if(c.t===T_VENT || c.t===T_LEAK) drawVent(x,y,cell,cell);
+    }
+  }
+
+  // flow overlay (particles)
+  const speed = 100; // px/s
+  const t = (performance.now()/1000)%1;
+  for(let y=0;y<h;y++){
+    for(let x=0;x<w;x++){
+      if(flowState.flow[y][x]){
+        drawFlow(x,y,level.cells[y][x],cell,t,speed);
+      }
+    }
+  }
+
+  // cursor
+  ctx.strokeStyle="#58a6ff";
+  ctx.lineWidth=2;
+  ctx.strokeRect(cursor.x*cell+1, cursor.y*cell+1, cell-3, cell-3);
+
+  ctx.restore();
+}
+function drawSource(x,y,cell){
+  const cx=x*cell, cy=y*cell;
+  ctx.fillStyle="#0d223f"; ctx.fillRect(cx,cy,cell-1,cell-1);
+  ctx.fillStyle="#69d6ff";
+  ctx.beginPath(); ctx.arc(cx+cell/2,cy+cell/2,cell*0.28,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle="#bff0ff"; ctx.lineWidth=2; ctx.beginPath();
+  for(let i=0;i<3;i++){ ctx.moveTo(cx+cell/2, cy+cell/2); ctx.arc(cx+cell/2,cy+cell/2,cell*0.18+i*3, i*2, i*2+1.2); }
+  ctx.stroke();
+}
+function drawTarget(x,y,cell){
+  const cx=x*cell, cy=y*cell;
+  ctx.fillStyle="#0d223f"; ctx.fillRect(cx,cy,cell-1,cell-1);
+  // room box
+  ctx.strokeStyle="#3b7fd8"; ctx.lineWidth=2; ctx.strokeRect(cx+4,cy+4,cell-9,cell-9);
+  // thermometer/flake
+  ctx.fillStyle= (feedTimer>0? "#9fe8ff" : "#6aa8ff");
+  ctx.beginPath(); ctx.arc(cx+cell/2,cy+cell/2,cell*0.14,0,Math.PI*2); ctx.fill();
+}
+function drawVent(x,y,c,cell){
+  const cx=x*cell, cy=y*cell, pad=5, w=cell-2*pad, thick=Math.max(8,Math.floor(cell*0.22));
+  ctx.fillStyle = (c.t===T_LEAK)? "#14304d" : "#112844";
+  ctx.fillRect(cx,cy,cell-1,cell-1);
+  const mask = MASKS[c.p][c.r];
+  ctx.strokeStyle = (c.t===T_LEAK)? "#4fb2ff88" : "#84d8ff";
+  ctx.lineWidth = thick; ctx.lineCap = "round";
+
+  ctx.beginPath();
+  // draw segments for each connected direction from center
+  const midX=cx+cell/2, midY=cy+cell/2, arm=cell/2-pad;
+  if(mask&0b0001){ ctx.moveTo(midX, midY); ctx.lineTo(midX, midY-arm); }
+  if(mask&0b0010){ ctx.moveTo(midX, midY); ctx.lineTo(midX+arm, midY); }
+  if(mask&0b0100){ ctx.moveTo(midX, midY); ctx.lineTo(midX, midY+arm); }
+  if(mask&0b1000){ ctx.moveTo(midX, midY); ctx.lineTo(midX-arm, midY); }
+  ctx.stroke();
+
+  // joint cap
+  ctx.fillStyle = "#b9f3ff"; ctx.beginPath();
+  ctx.arc(midX,midY,Math.max(3,thick*0.42),0,Math.PI*2); ctx.fill();
+  if(c.t===T_LEAK){
+    // tiny leak spark
+    ctx.fillStyle="#59c6ff55";
+    ctx.beginPath(); ctx.arc(midX,midY,thick*0.8,0,Math.PI*2); ctx.fill();
+  }
+}
+function drawFlow(x,y,c,cell,t,speed){
+  // simple moving dots along connected arms
+  const mask = (c.t===T_VENT || c.t===T_LEAK)? MASKS[c.p][c.r] : 0b1111;
+  const cx=x*cell, cy=y*cell, midX=cx+cell/2, midY=cy+cell/2, arm=cell*0.5-5;
+  ctx.fillStyle = (c.t===T_LEAK? "#9fe8ff88" : "#9fe8ff");
+  const arms=[];
+  if(mask&0b0001) arms.push({dx:0,dy:-1});
+  if(mask&0b0010) arms.push({dx:1,dy:0});
+  if(mask&0b0100) arms.push({dx:0,dy:1});
+  if(mask&0b1000) arms.push({dx:-1,dy:0});
+  const n=2;
+  for(const a of arms){
+    for(let i=0;i<n;i++){
+      const phase=(t + i*(0.5/n))%1;
+      const px = midX + a.dx * (phase*arm);
+      const py = midY + a.dy * (phase*arm);
+      ctx.beginPath(); ctx.arc(px,py,Math.max(2,cell*0.04),0,Math.PI*2); ctx.fill();
+    }
+  }
+}
+
+// --- Stats UI ---
+function updateStats(fed, targets){
+  movesEl.textContent = `${moves} / ${level.movesGoal}`;
+  fedEl.textContent = `${fed} / ${targets}`;
+  renderRunStars(currentStars());
+}
+
+// --- Main loop ---
+let last=performance.now();
+let flowState={fed:0,flow:[]};
+function loop(ts){
+  const dt=Math.min(0.05,(ts-last)/1000); last=ts;
+  dtAccum+=dt;
+  flowState = stepFlow(dt);
+  updateStats(flowState.fed, countTargets());
+  draw();
+
+  // win handling
+  const won = feedTimer>=1 && countTargets()>0;
+  if(won){
+    const stars = currentStars();
+    if((bestStars[levelIndex]||0) < stars){ bestStars[levelIndex]=stars; saveBest(bestStars); renderBestStars(); }
+    nextBtn.disabled = (levelIndex>=LEVELS.length-1);
+    // gentle pulse on win
+    cvs.style.filter = `drop-shadow(0 0 ${Math.floor(10+10*Math.sin(ts/120))}px #59c6ff80)`;
+  }else{
+    cvs.style.filter = 'none';
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// --- Boot ---
+function buildStars(el, nOn){
+  el.innerHTML='';
+  for(let i=0;i<3;i++){
+    const s=document.createElement('span');
+    s.className='star'+(i<nOn?' on':'');
+    el.appendChild(s);
+  }
+}
+renderRunStars(0);
+loadLevel(0);
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
